@@ -121,148 +121,86 @@ Definition consensus_reachable_def:
         (REPLICATE n Null, []) (states, sent)
 End
 
-(* Accepted values are backed by the acceptor's messages, those messages
-   agree with its current state, and only the acceptor sends Accept. *)
-Theorem consensus_invariant:
-  !n states sent.
-    consensus_reachable n states sent ==>
+(* INVARIANT
+   A configuration consists of the local states and the message history.
+   Replies justify accepted values, agree with node 0, and originate there. *)
+Definition consensus_inv_def:
+  consensus_inv (states, sent) <=>
     (!v. MEM (Accepted v) states ==>
          ?recipient. MEM (0, recipient, Accept v) sent) /\
     (!v recipient. MEM (0, recipient, Accept v) sent ==>
                    EL 0 states = Accepted v) /\
     (!sender recipient v. MEM (sender, recipient, Accept v) sent ==>
                           sender = 0)
+End
+
+Theorem consensus_inv_initial:
+  consensus_inv (REPLICATE n Null, [])
 Proof
-  gen_tac >> 
-  PURE_REWRITE_TAC[consensus_reachable_def] >>
-  CONV_TAC (HO_REWR_CONV (GSYM pairTheory.ELIM_PFORALL)) >>
-  PURE_REWRITE_TAC[pairTheory.PAIR] >>
+  simp[consensus_inv_def]
+QED
+
+(* THREE ACTIONS THAT PRESERVE THE INVARIANT *)
+
+(* A proposal adds no Accept messages and changes no accepted states. *)
+Theorem consensus_inv_proposal[simp]:
+  consensus_inv (states, sent ++ [(sender, recipient, Propose value)]) <=>
+  consensus_inv (states, sent)
+Proof
+  simp[consensus_inv_def]
+QED
+
+(* The acceptor either chooses its first value or reaffirms its old one. *)
+Theorem consensus_inv_send_reply:
+  consensus_inv (states, sent) /\ 0 < LENGTH states /\
+  (EL 0 states = Null \/ EL 0 states = Accepted value) ==>
+  consensus_inv (LUPDATE (Accepted value) 0 states,
+                 sent ++ [(0, recipient, Accept value)])
+Proof
+  Cases_on `states` >> simp[] >>
+  Cases_on `h` >>
+  gvs[consensus_inv_def, LUPDATE_def] >>
+  metis_tac[]
+QED
+
+(* A proposer records a reply that already appears in the history. *)
+Theorem consensus_inv_receive_reply:
+  consensus_inv (states, sent) /\ i <> 0 /\
+  MEM (sender, i, Accept value) sent ==>
+  consensus_inv (LUPDATE (Accepted value) i states, sent)
+Proof
+  simp[consensus_inv_def] >> rpt strip_tac
+  >- (imp_res_tac MEM_LUPDATE_E >> fs[] >> metis_tac[])
+  >- (metis_tac[EL_LUPDATE, EL])
+  >- (metis_tac[])
+QED
+
+(* ONE STEP: compute the local action, then use the corresponding lemma.
+   AllCaseEqs expands the remaining message/state case expressions. *)
+Theorem consensus_inv_step:
+  consensus_inv (states, sent) /\
+  system_step n consensus_step states sent states' sent' ==>
+  consensus_inv (states', sent')
+Proof
+  rw[system_step_def] >>
+  Cases_on `i = 0` >> Cases_on `ev` >>
+  gvs[consensus_step_def, acceptor_step_def, proposer_step_def, AllCaseEqs()] >>
+  metis_tac[consensus_inv_send_reply, consensus_inv_receive_reply,
+            LUPDATE_SAME, EL, valid_system_state_def]
+QED
+
+(* REACHABILITY: prove the invariant initially and preserve it at each step.
+   Generalizing the pair lets RTC induction treat it as one configuration. *)
+Theorem consensus_invariant:
+  !n states sent.
+    consensus_reachable n states sent ==> consensus_inv (states, sent)
+Proof
+  gen_tac >> rewrite_tac[consensus_reachable_def] >>
+  map_every qx_gen_tac [`states`, `sent`] >>
+  qspec_tac (`(states, sent)`, `config`) >>
   ho_match_mp_tac RTC_ALT_RIGHT_INDUCT >>
-  conj_tac
-  >- (
-    fs[]
-  )
-  >- (
-    simp[pairTheory.FORALL_PROD] >>
-    map_every qx_gen_tac
-      [`states`, `sent`, `states'`, `sent'`] >>
-    strip_tac >>
-    qpat_x_assum
-      `system_step n consensus_step states sent states' sent'`
-      (strip_assume_tac o REWRITE_RULE[system_step_def]) >>
-    Cases_on `i = 0`
-    >- (
-      Cases_on `ev`
-      >-( (* User request message *)
-        fs[consensus_step_def, acceptor_step_def] >>
-        `states' = states` 
-          by metis_tac[valid_system_state_def, LUPDATE_SAME, EL] >> 
-        fs[] >> 
-        metis_tac[]  
-      )
-      >-(
-        Cases_on `m`
-        >- (
-          (* Propose value *)
-          Cases_on `EL 0 states` 
-          >-(
-            gvs[consensus_step_def, acceptor_step_def, MAP] >> 
-            rpt strip_tac 
-            >-( 
-              `Accepted v' = Accepted v`
-                by metis_tac[MEM_LUPDATE_E] >>
-              fs[] 
-            )
-            >-(
-              metis_tac[EL_LUPDATE, EL, valid_system_state_def]
-            )
-            >-(
-              (* Only node 0 sends Accept messages. *)
-              metis_tac[]
-            )
-          )
-          >-(
-            gvs[consensus_step_def, acceptor_step_def, MAP] >> 
-            `states = LUPDATE (HD states) 0 states` 
-              by metis_tac[valid_system_state_def, LUPDATE_SAME, EL] >> 
-            conj_tac 
-            >- (
-              (* First invariant *)
-              metis_tac[]
-            )
-            >- (
-              rpt strip_tac >> metis_tac[] 
-            )  
-          )
-        )
-        >- (
-          (* Accept value: ignored by the acceptor *)
-          fs[consensus_step_def, acceptor_step_def] >>
-          `states' = states` 
-            by metis_tac[valid_system_state_def, LUPDATE_SAME, EL] >> 
-          fs[] >> 
-          metis_tac[]  
-        )
-      )
-      >-( (* Timeout message *)
-        fs[consensus_step_def, acceptor_step_def] >>
-        `states' = states` 
-          by metis_tac[valid_system_state_def, LUPDATE_SAME, EL] >> 
-        fs[] >> 
-        metis_tac[]  
-      )
-    )
-    >- (
-      (* i <> 0: proposer *)
-      Cases_on `ev`
-      >~ [`Request value`]
-      >- (
-        fs[consensus_step_def, proposer_step_def] >>
-        `states' = states` 
-          by metis_tac[valid_system_state_def, LUPDATE_SAME, EL] >> 
-        gvs[MEM_LUPDATE_E, MAP] >> 
-        rpt strip_tac >> metis_tac[] 
-      )
-      >~ [`Receive sender msg`]
-      >- (
-        fs[consensus_step_def, proposer_step_def] >>
-        Cases_on `msg` 
-        >~[`Propose v8`]
-        >-(
-          gvs[] >> 
-          `states = LUPDATE (EL i states) i states` 
-            by metis_tac[valid_system_state_def, LUPDATE_SAME, EL] >> 
-          metis_tac[]
-        )
-        >~[`Accept v8`]
-        >-(
-          gvs[] >>
-          `sender = 0` by metis_tac[] >>
-          `HD (LUPDATE (Accepted v8) i states) = HD states`
-            by metis_tac[EL_LUPDATE, EL] >>
-          conj_tac
-          >-(
-            (* Old accepted states retain their witnesses; the new state
-               is justified by the message just received from node 0. *)
-            rpt strip_tac >>
-            imp_res_tac MEM_LUPDATE_E >> fs[] >> metis_tac[]
-          )
-          >-(
-            (* The acceptor's state and the message history are unchanged. *)
-            rpt strip_tac >> metis_tac[]
-          )
-        )
-      )
-      >~ [`Timeout`]
-      >- (
-        fs[consensus_step_def, proposer_step_def] >>
-        `states' = states` 
-          by metis_tac[valid_system_state_def, LUPDATE_SAME, EL] >> 
-        fs[] >> 
-        metis_tac[]  
-      )
-    )
-  )
+  simp[pairTheory.FORALL_PROD, consensus_inv_initial] >>
+  metis_tac[consensus_inv_step]
 QED
 
 Theorem consensus_safety:
@@ -272,15 +210,9 @@ Theorem consensus_safety:
     MEM (Accepted w) states ==>
     v = w
 Proof
-  rpt strip_tac >> 
-  drule_then strip_assume_tac consensus_invariant >> 
-  `?recipient0. MEM (0, recipient0, Accept v) sent`
-    by metis_tac[] >>
-  `EL 0 states = Accepted v`  
-    by metis_tac[] >>  
-  `?recipient1. MEM (0, recipient1, Accept w) sent`
-    by metis_tac[] >>
-  `EL 0 states = Accepted w`  
-    by metis_tac[] >>  
-  fs[] 
+  rpt strip_tac >>
+  (* Both accepted values agree with the acceptor's state. *)
+  `Accepted v = Accepted w`
+    by metis_tac[consensus_invariant, consensus_inv_def] >>
+  fs[]
 QED
